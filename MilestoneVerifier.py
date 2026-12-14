@@ -1,7 +1,6 @@
 # v0.4.0
 # { "Depends": "py-genlayer:kzybg95x1gn21dw72m7hyg0maaap04n4nx55j9yt6fkdqxtz6bz0" }
 import json
-import typing
 import genlayer as gl
 from genlayer.types import *
 
@@ -12,161 +11,157 @@ class MilestoneVerifier(gl.contract.Contract):
     clients: gl.storage.TreeMap[u256, Address]
     builders: gl.storage.TreeMap[u256, Address]
 
-    def __init__(self):
+    def __init__(self) -> None:
         self.milestone_count = u256(0)
 
-    @gl.public.write
-    def create_milestone(
-        self,
-        builder_address: str,
-        title: str,
-        rubric: str,
-        amount_gen: u256,
-    ) -> str:
-        if title.strip() == "" or rubric.strip() == "":
-            raise Exception("Title and acceptance rubric must not be empty")
-        if int(amount_gen) <= 0:
-            raise Exception("Escrow amount must be greater than zero")
+    def _fetch_proof_urls(self, urls_csv: str) -> str:
+        urls = [u.strip() for u in urls_csv.split(",") if u.strip().startswith(("http://", "https://"))]
+        if not urls:
+            return "No external proof URLs provided."
+        chunks = []
+        for url in urls[:3]:
+            try:
+                content = gl.nondet.web.render(url, mode="text")
+                snippet = content[:1500].replace("\n", " ").strip()
+                chunks.append(f"[FETCHED {url}]: {snippet}")
+            except Exception as e:
+                chunks.append(f"[FETCH_FAILED {url}]: {str(e)}")
+        return "\n".join(chunks)
 
-        builder = Address(builder_address)
-        next_id = u256(int(self.milestone_count) + 1)
-        self.milestone_count = next_id
-        self.clients[next_id] = gl.message.sender_address
-        self.builders[next_id] = builder
+    def _parse_json(self, raw: str) -> dict:
+        cleaned = raw.strip().replace("```json", "").replace("```", "").strip()
+        return json.loads(cleaned)
+
+    @gl.public.write
+    def create_milestone(self, builder_address: str, title: str, deliverables: str, rubric_criteria: str) -> u256:
+        assert len(title.strip()) > 0, "Title cannot be empty"
+        assert len(deliverables.strip()) > 0, "Deliverables cannot be empty"
+        assert len(rubric_criteria.strip()) > 0, "Rubric criteria cannot be empty"
+
+        mid = self.milestone_count
+        self.clients[mid] = gl.message.sender_address
+        self.builders[mid] = Address(builder_address.strip())
 
         record = {
-            "id": int(next_id),
-            "client": str(gl.message.sender_address),
-            "builder": str(builder),
-            "title": title,
-            "rubric": rubric,
-            "amount_gen": int(amount_gen),
+            "id": int(mid),
+            "title": title.strip(),
+            "deliverables": deliverables.strip(),
+            "rubric_criteria": rubric_criteria.strip(),
+            "status": "PENDING",
             "deliverable_proof": "",
-            "verdict": "PENDING",
-            "confidence": 0,
-            "rationale": "",
-            "escrow_state": "FUNDED",
+            "proof_urls": "",
+            "fetched_evidence_summary": "",
+            "rubric_breakdown": [],
+            "overall_score": 0,
+            "verdict_note": "",
+            "challenge_reason": "",
+            "counter_evidence_urls": "",
+            "adjudication_note": "",
         }
-        self.milestones[next_id] = json.dumps(record)
-        return str(int(next_id))
+        self.milestones[mid] = json.dumps(record)
+        self.milestone_count = u256(int(mid) + 1)
+        return mid
 
     @gl.public.write
-    def submit_deliverable(self, milestone_id: u256, deliverable_proof: str) -> str:
-        raw = self.milestones.get(milestone_id, "")
-        if raw == "":
-            raise Exception("Milestone not found")
-        if gl.message.sender_address != self.builders[milestone_id]:
-            raise Exception("Only the assigned builder can submit deliverable proof")
-        if deliverable_proof.strip() == "":
-            raise Exception("Deliverable proof must not be empty")
+    def submit_deliverable(self, milestone_id: u256, deliverable_proof: str, proof_urls: str) -> str:
+        assert milestone_id in self.milestones, "Milestone not found"
+        record = json.loads(self.milestones[milestone_id])
+        assert record["status"] in ("PENDING", "REJECTED"), f"Cannot submit in status {record['status']}"
+        assert len(deliverable_proof.strip()) > 0 or len(proof_urls.strip()) > 0, "Proof or URLs required"
 
-        record = json.loads(raw)
-        if record["escrow_state"] == "RELEASED":
-            raise Exception("Milestone escrow has already been released")
+        title = record["title"]
+        deliverables = record["deliverables"]
+        rubric = record["rubric_criteria"]
+        proof = deliverable_proof.strip()
+        urls = proof_urls.strip()
 
-        record["deliverable_proof"] = deliverable_proof
-        record["verdict"] = "PENDING"
-        record["confidence"] = 0
-        record["rationale"] = ""
-        record["escrow_state"] = "SUBMITTED"
-        self.milestones[milestone_id] = json.dumps(record)
-        return "SUBMITTED"
-
-    @gl.public.write
-    def verify_milestone(self, milestone_id: u256) -> str:
-        raw = self.milestones.get(milestone_id, "")
-        if raw == "":
-            raise Exception("Milestone not found")
-
-        record = json.loads(raw)
-        if record["escrow_state"] != "SUBMITTED":
-            raise Exception("Milestone must be in SUBMITTED state to verify")
-
-        prompt = f"""
-You are an impartial milestone escrow validator. Evaluate whether the builder's deliverable satisfies the client's objective acceptance rubric.
-
-Milestone Title: {record["title"]}
-Acceptance Rubric: {record["rubric"]}
-Deliverable Proof / Summary: {record["deliverable_proof"]}
-
-Respond ONLY with a valid JSON object (no markdown fences) containing:
-- "verdict": strictly one of "APPROVED", "REJECTED", or "NEEDS_REVISION"
-- "confidence": integer from 0 to 100
-- "rationale": concise objective explanation referencing the rubric criteria
-"""
-
-        def non_det() -> str:
+        def verify_against_rubric() -> str:
+            fetched = self._fetch_proof_urls(urls)
+            prompt = (
+                f"You are an objective technical milestone auditor.\n"
+                f"Milestone Title: {title}\n"
+                f"Expected Deliverables: {deliverables}\n"
+                f"Rubric Criteria: {rubric}\n"
+                f"Builder Proof Notes: {proof}\n"
+                f"Live Fetched Proof URLs:\n{fetched}\n\n"
+                f"Evaluate each rubric criterion against the live fetched URL content and proof notes. "
+                f"Return ONLY valid JSON with keys: "
+                f'"passed" (boolean), '
+                f'"overall_score" (integer 0-100), '
+                f'"fetched_evidence_summary" (concise summary of what was verified at the URLs), '
+                f'"rubric_breakdown" (list of objects with "criterion", "met" boolean, "evidence" string), '
+                f'"verdict_note" (clear summary of audit result).'
+            )
             return gl.nondet.exec_prompt(prompt)
 
-        consensus_raw = gl.eq_principle.prompt_comparative(
-            non_det,
-            "Both outputs must be valid JSON objects that agree on the same verdict (APPROVED, REJECTED, or NEEDS_REVISION) and whether the deliverable satisfies the acceptance rubric.",
+        raw = gl.eq_principle.prompt_comparative(
+            verify_against_rubric,
+            "Passed boolean must match; overall_score within 15 points; rubric_breakdown and verdict_note must agree on key findings.",
         )
+        data = self._parse_json(raw)
+        passed = bool(data.get("passed", False))
+        score = max(0, min(100, int(data.get("overall_score", 0))))
 
-        cleaned = consensus_raw.strip()
-        if cleaned.startswith("```"):
-            lines = cleaned.splitlines()
-            lines = [ln for ln in lines if not ln.strip().startswith("```")]
-            cleaned = "\n".join(lines).strip()
-
-        parsed = json.loads(cleaned)
-        verdict = str(parsed.get("verdict", "NEEDS_REVISION")).upper().strip()
-        if verdict not in ("APPROVED", "REJECTED", "NEEDS_REVISION"):
-            verdict = "NEEDS_REVISION"
-
-        confidence = int(parsed.get("confidence", 50))
-        if confidence < 0:
-            confidence = 0
-        if confidence > 100:
-            confidence = 100
-
-        rationale = str(parsed.get("rationale", "Evaluated against rubric."))
-
-        if verdict == "APPROVED":
-            escrow_state = "RELEASED"
-        elif verdict == "REJECTED":
-            escrow_state = "DISPUTED"
-        else:
-            escrow_state = "NEEDS_REVISION"
-
-        record["verdict"] = verdict
-        record["confidence"] = confidence
-        record["rationale"] = rationale
-        record["escrow_state"] = escrow_state
+        record["deliverable_proof"] = proof
+        record["proof_urls"] = urls
+        record["fetched_evidence_summary"] = str(data.get("fetched_evidence_summary", ""))[:600]
+        record["rubric_breakdown"] = data.get("rubric_breakdown", [])
+        record["overall_score"] = score
+        record["verdict_note"] = str(data.get("verdict_note", ""))[:1000]
+        record["status"] = "VERIFIED" if passed else "REJECTED"
         self.milestones[milestone_id] = json.dumps(record)
-        return json.dumps(record)
+        return record["status"]
 
     @gl.public.write
-    def dispute_milestone(self, milestone_id: u256, reason: str) -> str:
-        raw = self.milestones.get(milestone_id, "")
-        if raw == "":
-            raise Exception("Milestone not found")
-        sender = gl.message.sender_address
-        if sender != self.clients[milestone_id] and sender != self.builders[milestone_id]:
-            raise Exception("Only client or builder can dispute this milestone")
+    def challenge_verdict(self, milestone_id: u256, challenge_reason: str, counter_evidence_urls: str) -> str:
+        assert milestone_id in self.milestones, "Milestone not found"
+        record = json.loads(self.milestones[milestone_id])
+        assert record["status"] in ("VERIFIED", "REJECTED"), f"Cannot challenge in status {record['status']}"
+        reason = challenge_reason.strip()
+        assert len(reason) > 0, "Challenge reason cannot be empty"
+        counter_urls = counter_evidence_urls.strip()
 
-        record = json.loads(raw)
-        if record["escrow_state"] == "RELEASED":
-            raise Exception("Cannot dispute an already released milestone")
+        def adjudicate() -> str:
+            counter_fetched = self._fetch_proof_urls(counter_urls)
+            prompt = (
+                f"You are an appellate milestone adjudicator.\n"
+                f"Milestone: {record['title']}\n"
+                f"Rubric Criteria: {record['rubric_criteria']}\n"
+                f"Previous Status: {record['status']} (Score: {record['overall_score']})\n"
+                f"Previous Evidence Summary: {record['fetched_evidence_summary']}\n"
+                f"Previous Verdict Note: {record['verdict_note']}\n"
+                f"Challenge Reason: {reason}\n"
+                f"Live Counter-Evidence URLs:\n{counter_fetched}\n\n"
+                f"Weigh the original rubric audit against the challenge and live counter-evidence. "
+                f"Return ONLY valid JSON with keys: "
+                f'"decision" ("ADJUDICATED_VERIFIED", "ADJUDICATED_REJECTED", or "NEEDS_REVIEW"), '
+                f'"overall_score" (integer 0-100), '
+                f'"adjudication_note" (comparative explanation).'
+            )
+            return gl.nondet.exec_prompt(prompt)
 
-        record["escrow_state"] = "DISPUTED"
-        record["rationale"] = f"Disputed: {reason}"
+        raw = gl.eq_principle.prompt_comparative(
+            adjudicate,
+            "Decision must match; overall_score within 15 points; adjudication_note must agree.",
+        )
+        data = self._parse_json(raw)
+        decision = str(data.get("decision", "NEEDS_REVIEW")).upper()
+        if decision not in ("ADJUDICATED_VERIFIED", "ADJUDICATED_REJECTED", "NEEDS_REVIEW"):
+            decision = "NEEDS_REVIEW"
+
+        record["challenge_reason"] = reason
+        record["counter_evidence_urls"] = counter_urls
+        record["overall_score"] = max(0, min(100, int(data.get("overall_score", record["overall_score"]))))
+        record["adjudication_note"] = str(data.get("adjudication_note", ""))[:1000]
+        record["status"] = decision
         self.milestones[milestone_id] = json.dumps(record)
-        return "DISPUTED"
+        return decision
+
+    @gl.public.view
+    def get_milestone(self, milestone_id: u256) -> str:
+        assert milestone_id in self.milestones, "Milestone not found"
+        return self.milestones[milestone_id]
 
     @gl.public.view
     def get_milestone_count(self) -> u256:
         return self.milestone_count
-
-    @gl.public.view
-    def get_milestone(self, milestone_id: u256) -> str:
-        return self.milestones.get(milestone_id, json.dumps({"error": "Milestone not found"}))
-
-    @gl.public.view
-    def get_milestone_parties(self, milestone_id: u256) -> dict[str, str]:
-        if self.milestones.get(milestone_id, "") == "":
-            return {"error": "Milestone not found"}
-        return {
-            "client": str(self.clients[milestone_id]),
-            "builder": str(self.builders[milestone_id]),
-        }
