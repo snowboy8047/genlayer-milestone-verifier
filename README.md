@@ -1,41 +1,21 @@
-# GenLayer Milestone & Deliverable Escrow Verifier
+# GenLayer Milestone & Deliverable Verifier
 
-A GenLayer v0.4.0 Intelligent Contract (`MilestoneVerifier.py`) that enables trust-minimized milestone escrow and AI-consensus deliverable verification.
+A GenLayer v0.4.0 Intelligent Contract (`MilestoneVerifier.py`) for trust-minimized milestone deliverable verification using **live URL fetching** (`gl.nondet.web.render`), **structured rubric auditing**, and **comparative AI consensus** (`gl.eq_principle.prompt_comparative`).
 
-## Overview & Contract Design
+## Key Features (Addressing Steward Feedback)
 
-`MilestoneVerifier` inherits from `gl.contract.Contract` and uses GenLayer persistent storage (`gl.storage.TreeMap`, `u256`, `Address`) to coordinate milestone funding, deliverable submission, and decentralized AI validation:
+1. **Live URL Fetching (`_fetch_proof_urls`):**
+   - Accepts comma-separated `proof_urls` (and `counter_evidence_urls` during challenges) and fetches live page text via `gl.nondet.web.render(url, mode="text")` inside the GenVM consensus block (up to 3 URLs per evaluation, with graceful fetch-error reporting).
+   - Stores a `fetched_evidence_summary` on-chain so validators and reviewers can audit what was actually retrieved.
+2. **Structured Rubric Verification (`submit_deliverable`):**
+   - Evaluates builder proof notes and live fetched URLs against each criterion in `rubric_criteria`.
+   - Produces a per-criterion `rubric_breakdown` (`criterion`, `met`, `evidence`), an `overall_score` (0–100), and transitions milestone status to `VERIFIED` or `REJECTED`.
+3. **Appellate Challenge Adjudication (`challenge_verdict`):**
+   - Allows challenging a `VERIFIED` or `REJECTED` verdict with `challenge_reason` and live `counter_evidence_urls`, weighing original rubric findings against freshly fetched counter-evidence to reach `ADJUDICATED_VERIFIED`, `ADJUDICATED_REJECTED`, or `NEEDS_REVIEW`.
 
-- **Storage Layout**
-  - `milestone_count: u256` - Auto-incrementing counter of created milestones.
-  - `milestones: gl.storage.TreeMap[u256, str]` - JSON-serialized milestone records containing parties, rubric, deliverable proof, verdict, confidence, rationale, and escrow state.
-  - `clients: gl.storage.TreeMap[u256, Address]` - Client address per milestone ID.
-  - `builders: gl.storage.TreeMap[u256, Address]` - Assigned builder address per milestone ID.
+## Contract Methods (`MilestoneVerifier.py`)
 
-- **Write Methods (`@gl.public.write`)**
-  - `create_milestone(builder_address: str, title: str, rubric: str, amount_gen: u256) -> str`: Client funds a milestone with an objective acceptance rubric (`escrow_state = "FUNDED"`).
-  - `submit_deliverable(milestone_id: u256, deliverable_proof: str) -> str`: Assigned builder submits deliverable proof, URL, or summary (`escrow_state = "SUBMITTED"`).
-  - `verify_milestone(milestone_id: u256) -> str`: Triggers validator consensus to evaluate the deliverable against the acceptance rubric and updates `verdict`, `confidence`, `rationale`, and `escrow_state`.
-  - `dispute_milestone(milestone_id: u256, reason: str) -> str`: Allows client or builder to flag an unreleased milestone as `"DISPUTED"`.
-
-- **View Methods (`@gl.public.view`)**
-  - `get_milestone_count() -> u256`: Returns total milestones created.
-  - `get_milestone(milestone_id: u256) -> str`: Returns the full JSON record for a milestone.
-  - `get_milestone_parties(milestone_id: u256) -> dict[str, str]`: Returns the client and builder addresses.
-
-## Consensus Logic
-
-`verify_milestone` uses `gl.nondet.exec_prompt` inside `gl.eq_principle.prompt_comparative`:
-1. Each validator evaluates the deliverable proof against the milestone title and acceptance rubric, returning a structured JSON object with `verdict` (`APPROVED`, `REJECTED`, or `NEEDS_REVISION`), `confidence` (`0-100`), and `rationale`.
-2. `gl.eq_principle.prompt_comparative` enforces that validators agree on the same verdict and whether the deliverable satisfies the acceptance rubric.
-3. State transitions automatically based on consensus:
-   - `APPROVED` -> `escrow_state = "RELEASED"`
-   - `REJECTED` -> `escrow_state = "DISPUTED"`
-   - `NEEDS_REVISION` -> `escrow_state = "NEEDS_REVISION"`
-
-## Deployment & Transaction Status
-
-- **Target Network:** GenLayer Studio (`Normal (Full Consensus)` mode)
-- **Account:** `0x756ac09D5a46a262b10e3f96BF0711705592280c` (`0x75...280c`)
-- **Deployment Attempt Hash:** `0xb85e38ae3398d541c56a88a7f4a84c8caffdd965599765fda0be49f9480ecc64` (finalized in GenLayer Studio without producing an active deployed contract address; subsequent deploy attempts paused after `sim_estimateTransactionFees` / `sim_fundAccount` awaiting wallet confirmation).
-- **Deployed Contract Address:** Pending final deployment confirmation.
+- `create_milestone(builder_address, title, deliverables, rubric_criteria) -> u256` — Creates a milestone in `PENDING` status with explicit rubric criteria.
+- `submit_deliverable(milestone_id, deliverable_proof, proof_urls) -> str` — Fetches live proof URLs and evaluates deliverables against the rubric.
+- `challenge_verdict(milestone_id, challenge_reason, counter_evidence_urls) -> str` — Fetches live counter-evidence URLs and runs comparative appellate adjudication.
+- `get_milestone(milestone_id) -> str` / `get_milestone_count() -> u256` — Read-only state getters.
