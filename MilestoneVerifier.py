@@ -65,6 +65,7 @@ class MilestoneVerifier(gl.contract.Contract):
     @gl.public.write
     def submit_deliverable(self, milestone_id: u256, deliverable_proof: str, proof_urls: str) -> str:
         assert milestone_id in self.milestones, "Milestone not found"
+        assert gl.message.sender_address == self.builders[milestone_id], "Only assigned builder can submit deliverable"
         record = json.loads(self.milestones[milestone_id])
         assert record["status"] in ("PENDING", "REJECTED"), f"Cannot submit in status {record['status']}"
         assert len(deliverable_proof.strip()) > 0 or len(proof_urls.strip()) > 0, "Proof or URLs required"
